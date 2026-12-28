@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitops-lab-api
+  labels:
+    app: gitops-lab-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gitops-lab-api
+  template:
+    metadata:
+      labels:
+        app: gitops-lab-api
+    spec:
+      containers:
+        - name: api
+          image: ghcr.io/ankit0207chaurasiya-projects/gitops-lab/gitops-lab-api:sha-0000000
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }
