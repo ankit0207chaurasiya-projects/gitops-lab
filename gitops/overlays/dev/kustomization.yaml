@@ -6,6 +6,6 @@ resources:
 images:
   - name: ghcr.io/ankit0207chaurasiya-projects/gitops-lab/gitops-lab-api
     newName: ghcr.io/ankit0207chaurasiya-projects/gitops-lab/gitops-lab-api
-    newTag: sha-0000000
+    newTag: sha-d7aef30
 patches:
   - path: patch-env.yaml
