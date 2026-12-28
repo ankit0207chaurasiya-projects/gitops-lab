@@ -1,0 +1,57 @@
+name: Promote Dev to Prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable image tag to promote (leave empty to copy current dev tag)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote-prod
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Update Prod Overlay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Resolve tag to promote
+        id: resolve
+        run: |
+          if [ -n "${{ inputs.image_tag }}" ]; then
+            TAG="${{ inputs.image_tag }}"
+          else
+            TAG=$(grep "newTag:" gitops/overlays/dev/kustomization.yaml | awk '{print $2}')
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Update prod kustomization
+        run: |
+          sed -i "s|newTag:.*|newTag: ${{ steps.resolve.outputs.tag }}|g" gitops/overlays/prod/kustomization.yaml
+
+      - name: Commit & push prod promotion
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet; then
+            echo "Prod is already on ${{ steps.resolve.outputs.tag }}."
+            exit 0
+          fi
+
+          git add gitops/overlays/prod/kustomization.yaml
+          git commit -m "chore(prod): promote image to ${{ steps.resolve.outputs.tag }} [skip ci]"
+
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin main && break
+            sleep 2
+          done

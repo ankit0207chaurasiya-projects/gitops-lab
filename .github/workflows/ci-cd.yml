@@ -1,0 +1,108 @@
+name: CI/CD - Build, Scan & GitOps Update
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/ci-cd.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  security-events: write
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/gitops-lab-api
+
+jobs:
+  test:
+    name: Syntax & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile check
+        run: python -m py_compile app/app.py
+
+  build-scan-push:
+    name: Build, Scan & Push Image
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute immutable image tag
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Docker image
+        run: |
+          IMAGE="${REGISTRY}/${IMAGE_NAME,,}:${{ steps.meta.outputs.tag }}"
+          docker build -t "$IMAGE" ./app
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          severity: "CRITICAL,HIGH"
+          exit-code: "0"
+
+      - name: Push image to GHCR
+        run: docker push "$IMAGE"
+
+  update-gitops-dev:
+    name: Update Dev Kustomize Tag
+    needs: build-scan-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Update image tag in dev overlay
+        env:
+          NEW_TAG: ${{ needs.build-scan-push.outputs.image_tag }}
+          IMAGE_REPO: ghcr.io/${{ github.repository }}/gitops-lab-api
+        run: |
+          IMAGE_REPO_LOWER="${IMAGE_REPO,,}"
+          sed -i "s|newTag:.*|newTag: ${NEW_TAG}|g" gitops/overlays/dev/kustomization.yaml
+          sed -i "s|newName:.*|newName: ${IMAGE_REPO_LOWER}|g" gitops/overlays/dev/kustomization.yaml
+
+      - name: Commit & push with rebase retry
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet; then
+            echo "No manifest changes to commit."
+            exit 0
+          fi
+
+          git add gitops/overlays/dev/kustomization.yaml
+          git commit -m "chore(gitops): bump dev image to ${{ needs.build-scan-push.outputs.image_tag }} [skip ci]"
+
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin main && break
+            sleep 2
+          done
